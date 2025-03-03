@@ -1,10 +1,5 @@
 package main
 
-import (
-	"encoding/json"
-	"net/http"
-)
-
 // Recording represents a single recording
 type Recording struct {
 	ConferenceURL string `json:"conference_url"`
@@ -49,13 +44,6 @@ type Media struct {
 
 func findMedia(url string) (Media, error) {
 	media := Media{}
-
-	r, err := http.Get(url)
-	if err != nil {
-		return media, err
-	}
-	defer r.Body.Close()
-
-	err = json.NewDecoder(r.Body).Decode(&media)
+	err := getJSON(url, &media)
 	return media, err
 }

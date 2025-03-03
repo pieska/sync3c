@@ -1,10 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
-	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -14,12 +12,11 @@ import (
 )
 
 var (
-	preferredMimeTypes    = []string{"video/webm", "video/mp4", "video/ogg", "audio/ogg", "audio/opus", "audio/mpeg", "application/x-subrip"}
-	extensionForMimeTypes = make(map[string]string)
-
 	downloadPath string
+	hdOnly       bool
 	name         string
 	language     string
+	mimeType     string
 	source       string
 )
 
@@ -50,33 +47,16 @@ func (a ByTitle) Len() int           { return len(a) }
 func (a ByTitle) Less(i, j int) bool { return a[i].Title < a[j].Title }
 func (a ByTitle) Swap(i, j int)      { a[i], a[j] = a[j], a[i] }
 
-func priorityForMimeType(mime string) int {
-	for i, v := range preferredMimeTypes {
-		if strings.ToLower(mime) == v {
-			return i
-		}
-	}
-
-	return -1
-}
-
 func findConferences(url string) (Conferences, error) {
 	ci := Conferences{}
-
-	r, err := http.Get(url)
-	if err != nil {
-		return ci, err
-	}
-	defer r.Body.Close()
-
-	err = json.NewDecoder(r.Body).Decode(&ci)
+	err := getJSON(url, &ci)
 	return ci, err
 }
 
-func listConferences() {
+func listConferences() error {
 	ci, err := findConferences(fmt.Sprintf("https://api.%s/public/conferences", source))
 	if err != nil {
-		panic(err)
+		return err
 	}
 
 	sort.Sort(ByTitle(ci.Conferences))
@@ -91,129 +71,132 @@ func listConferences() {
 		table.Append([]string{v.Acronym, v.Title})
 	}
 	table.Render()
+	return nil
+}
+
+// shorten truncates s to at most max characters.
+func shorten(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max-3]) + "..."
+}
+
+// describeRecording returns a human-readable summary of a recording.
+func describeRecording(m Recording) string {
+	kind, resolution := "other/audio", ""
+	if m.Width != 0 {
+		kind, resolution = "video", fmt.Sprintf(", %dx%d", m.Width, m.Height)
+	}
+	return fmt.Sprintf("%s (%s, %s): %d minutes%s (HD: %t, %dMiB) %s",
+		kind, m.MimeType, m.Language, m.Length/60, resolution, m.HighQuality, m.Size, m.URL)
+}
+
+func printRecordings(recordings []Recording) {
+	for _, m := range recordings {
+		fmt.Println("\tFound", describeRecording(m))
+		if priorityForMimeType(m.MimeType, "") < 0 {
+			fmt.Println("\tUnknown mimetype encountered, skipping:", m.MimeType)
+		}
+	}
+}
+
+func syncEvent(c Conference, e Event) error {
+	desc := shorten(strings.Replace(sanitize.HTML(e.Description), "\n", "", -1), 48)
+	if len(desc) > 0 {
+		desc = " - " + desc
+	}
+	fmt.Printf("Event: %s%s\n", e.Title, desc)
+
+	media, err := findMedia(e.URL)
+	if err != nil {
+		return err
+	}
+	if len(media.Recordings) == 0 {
+		fmt.Println("No recordings found for this event. Skipping!")
+		return nil
+	}
+	printRecordings(media.Recordings)
+
+	recording, ok := selectRecording(media.Recordings, e.OriginalLanguage, language, mimeType, hdOnly)
+	if !ok {
+		fmt.Println("Could not find any desired version of this event, sorry. Skipping!")
+		return nil
+	}
+	fmt.Println("Selected", describeRecording(recording))
+
+	if err := download(c, e, recording); err != nil {
+		return err
+	}
+
+	fmt.Println()
+	return nil
+}
+
+// syncConferences downloads all matching conferences. Failures of single
+// conferences or events are reported, but don't stop the remaining downloads.
+func syncConferences() error {
+	ci, err := findConferences(fmt.Sprintf("https://api.%s/public/conferences", source))
+	if err != nil {
+		return err
+	}
+
+	found := false
+	failures := 0
+	for _, c := range ci.Conferences {
+		if len(name) > 0 && name != strings.ToLower(c.Acronym) {
+			continue
+		}
+		fmt.Printf("Conference: %s (%s)\n", c.Acronym, c.Title)
+		found = true
+
+		events, err := findEvents(c.URL)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: conference %s: %v\n", c.Acronym, err)
+			failures++
+			continue
+		}
+
+		for _, e := range events.Events {
+			if err := syncEvent(c, e); err != nil {
+				fmt.Fprintf(os.Stderr, "\nError: event %s: %v\n", e.Title, err)
+				failures++
+			}
+		}
+	}
+
+	if !found {
+		fmt.Println("Couldn't find any conference with acronym", name)
+		return nil
+	}
+	if failures > 0 {
+		return fmt.Errorf("%d conferences or events could not be synced", failures)
+	}
+	fmt.Println("Done.")
+	return nil
 }
 
 func main() {
 	flag.StringVar(&name, "name", "", "download media of a specific conference only (e.g. '33c3')")
 	flag.StringVar(&downloadPath, "destination", "./downloads/", "where to store downloaded media")
+	flag.BoolVar(&hdOnly, "hd", false, "download HD recordings only")
 	flag.StringVar(&language, "language", "", "preferred language if available (eng, deu or fra)")
+	flag.StringVar(&mimeType, "mime", "", "preferred MIME type (e.g. video/mp4)")
 	flag.StringVar(&source, "source", "media.ccc.de", "source of conferences")
 	flag.Parse()
 
-	var listOnly bool
-	if len(flag.Args()) > 0 {
-		arg := strings.ToLower(flag.Args()[0])
-		listOnly = arg == "list"
-	}
-
-	if listOnly {
-		listConferences()
-		return
-	}
-
 	name = strings.ToLower(name)
 	language = strings.ToLower(language)
+	mimeType = strings.ToLower(mimeType)
 	source = strings.ToLower(source)
 
-	extensionForMimeTypes["video/webm"] = "webm"
-	extensionForMimeTypes["video/mp4"] = "mp4"
-	extensionForMimeTypes["video/ogg"] = "ogm"
-	extensionForMimeTypes["audio/ogg"] = "ogg"
-	extensionForMimeTypes["audio/opus"] = "opus"
-	extensionForMimeTypes["audio/mpeg"] = "mp3"
-
-	ci, err := findConferences(fmt.Sprintf("https://api.%s/public/conferences", source))
-	if err != nil {
-		panic(err)
+	run := syncConferences
+	if strings.ToLower(flag.Arg(0)) == "list" {
+		run = listConferences
 	}
-
-	found := false
-	for _, v := range ci.Conferences {
-		if len(name) > 0 && name != strings.ToLower(v.Acronym) {
-			continue
-		}
-		fmt.Printf("Conference: %s (%s)\n", v.Acronym, v.Title)
-		found = true
-
-		events, err := findEvents(v.URL)
-		if err != nil {
-			panic(err)
-		}
-
-		for _, e := range events.Events {
-			desc := strings.Replace(sanitize.HTML(e.Description), "\n", "", -1)
-			if len(desc) > 48 {
-				desc = desc[:45] + "..."
-			}
-			if len(desc) > 0 {
-				desc = " - " + desc
-			}
-			fmt.Printf("Event: %s%s\n", e.Title, desc)
-
-			media, err := findMedia(e.URL)
-			if err != nil {
-				panic(err)
-			}
-
-			bestMatch := Recording{}
-			highestPriority := -1
-			if len(media.Recordings) == 0 {
-				panic("No recordings found for this event!")
-			}
-			for _, m := range media.Recordings {
-				if (len(language) == 0 || language != strings.ToLower(m.Language)) &&
-					m.Language != e.OriginalLanguage {
-					continue
-				}
-
-				if m.Width == 0 {
-					fmt.Printf("\tFound other/audio (%s): %d minutes (HD: %t, %dMiB) %s\n", m.MimeType, m.Length/60, m.HighQuality, m.Size, m.URL)
-				} else {
-					fmt.Printf("\tFound video (%s): %d minutes, %dx%d (HD: %t, %dMiB) %s\n", m.MimeType, m.Length/60, m.Width, m.Height, m.HighQuality, m.Size, m.URL)
-				}
-
-				prio := priorityForMimeType(m.MimeType)
-				if prio < 0 {
-					fmt.Println("Unknown mimetype encountered:" + m.MimeType)
-				}
-
-				pick := false
-				if highestPriority == -1 {
-					// if we got nothing so far, always pick any available option
-					pick = true
-				}
-				if strings.ToLower(bestMatch.Language) != language && strings.ToLower(m.Language) == language {
-					// we already found something, but this is the preferred language
-					pick = true
-				} else {
-					if prio < highestPriority || (prio == highestPriority && m.Width > bestMatch.Width) {
-						// we already found something, but this has a higher resolution
-						pick = true
-					}
-				}
-
-				if pick {
-					highestPriority = prio
-					bestMatch = m
-				}
-			}
-
-			if len(bestMatch.RecordingURL) == 0 {
-				fmt.Println("Could not find any desired version of this event, sorry. Skipping!")
-				continue
-			}
-			err = download(v, e, bestMatch)
-			if err != nil {
-				panic(err)
-			}
-
-			fmt.Println()
-		}
-	}
-
-	if found {
-		fmt.Println("Done.")
-	} else {
-		fmt.Println("Couldn't find any conference with acronym", name)
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
 	}
 }

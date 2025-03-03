@@ -1,10 +1,5 @@
 package main
 
-import (
-	"encoding/json"
-	"net/http"
-)
-
 // Event represents a single event
 type Event struct {
 	ConferenceURL    string   `json:"conference_url"`
@@ -44,14 +39,7 @@ type Events struct {
 }
 
 func findEvents(url string) (Events, error) {
-	event := Events{}
-
-	r, err := http.Get(url)
-	if err != nil {
-		return event, err
-	}
-	defer r.Body.Close()
-
-	err = json.NewDecoder(r.Body).Decode(&event)
-	return event, err
+	events := Events{}
+	err := getJSON(url, &events)
+	return events, err
 }

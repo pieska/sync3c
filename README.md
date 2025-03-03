@@ -14,7 +14,9 @@ Per default it will download all talks from all conferences. Be careful, this wi
 
 If you don't specify a download destination (-destination) everything will be stored in a folder named "downloads" in your current working directory.
 
-It will create sub-directories for each conference within that destination and will name downloaded files following this schema: "{author} - {title} ({subtitle}) {translation}.ext". If that file already exists, it will skip the download. Hence you should delete the latest started download should you decide to kill the process mid-download.
+It will create sub-directories for each conference within that destination and will name downloaded files following this schema: "{author} - {title} ({subtitle}) {translation}.ext". If that file already exists, it will skip the download. Unfinished downloads are stored with a `.part` extension (plus a small `.part.json` file describing them) and will be resumed the next time you run sync3c.
+
+If an event can't be downloaded, sync3c reports the error, continues with the next one and finally exits with a non-zero status.
 
 ## Installation
 
@@ -29,12 +31,12 @@ Make sure you have a working Go environment. Follow the [Go install instructions
 
 To install sync3c, simply run:
 
-    go get github.com/muesli/sync3c
+    go install github.com/muesli/sync3c@latest
 
 To compile it from source:
 
-    cd $GOPATH/src/github.com/muesli/sync3c
-    go get -u -v
+    git clone https://github.com/muesli/sync3c.git
+    cd sync3c
     go build
 
 ## Usage
@@ -54,9 +56,11 @@ Conference: 32c3 (32C3: gated communities)
 $ $GOPATH/bin/sync3c -destination /my/downloads
 Conference: 33c3 (33C3: works for me)
 Event: Bonsai Kitten waren mir lieber - Rechte Falschmeldungen in sozialen Netzwerken - Auf der Hoaxmap werden seit vergangenem Febru...
-        Found video (video/mp4): 34 minutes, 1920x1080 (HD: true, 313MiB) https://api.media.ccc.de/public/recordings/13601
-        Found audio (audio/mpeg): 33 minutes (HD: false, 31MiB) https://api.media.ccc.de/public/recordings/13797
-        Found audio (audio/opus): 33 minutes (HD: false, 24MiB) https://api.media.ccc.de/public/recordings/13834
+        Found video (video/mp4, deu): 34 minutes, 1920x1080 (HD: true, 313MiB) https://api.media.ccc.de/public/recordings/13601
+        Found other/audio (audio/mpeg, deu): 33 minutes (HD: false, 31MiB) https://api.media.ccc.de/public/recordings/13797
+        Found other/audio (audio/opus, deu): 33 minutes (HD: false, 24MiB) https://api.media.ccc.de/public/recordings/13834
+Selected video (video/mp4, deu): 34 minutes, 1920x1080 (HD: true, 313MiB) https://api.media.ccc.de/public/recordings/13601
+
 Downloading: http://cdn.media.ccc.de/congress/2016/h264-hd/33c3-8288-deu-Bonsai_Kitten_waren_mir_lieber_-_Rechte_Falschmeldungen_in_sozialen_Netzwerken.mp4
 Rechte Falschmeldungen-in-sozialen-Netzwerken (...).mp4  313.75 MiB / 313.75 MiB [#################################################] 100.00%
 ```
@@ -73,6 +77,20 @@ Conference: eh16 (Easterhegg 2016)
 $ $GOPATH/bin/sync3c -language eng -destination /my/downloads
 ...
 ```
+
+#### Download HD recordings only
+```
+$ $GOPATH/bin/sync3c -hd -destination /my/downloads
+...
+```
+
+#### Prefer a specific MIME type
+```
+$ $GOPATH/bin/sync3c -mime video/mp4 -destination /my/downloads
+...
+```
+
+Subtitles are only downloaded if you ask for them, e.g. with `-mime text/vtt`.
 
 #### Use a different media source
 ```
