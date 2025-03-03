@@ -66,26 +66,72 @@ func download(v Conference, e Event, m Recording) error {
 	path := filepath.Join(downloadPath, sanitize.Path(v.Title))
 	basename := fmt.Sprintf("%s%s%s%s", author, sanitize.BaseName(e.Title), subtitle, lang) + "." + extensionForMimeTypes[m.MimeType]
 	filename := filepath.Join(path, basename)
-	if _, err := os.Stat(filename); os.IsNotExist(err) {
-		os.MkdirAll(path, 0755)
+	partialFilename := filename + ".part"
 
-		fmt.Println("Downloading:", m.RecordingURL)
-		out, err := os.Create(filename)
+	var resumeAtOffset int64 = 0
+	if _, err := os.Stat(filename); os.IsNotExist(err) {
+		if err := os.MkdirAll(path, 0755); err != nil {
+			return err
+		}
+
+		// Check for partially downloaded file
+		if partialFile, err := os.Stat(partialFilename); err == nil {
+			resumeAtOffset = partialFile.Size()
+		}
+
+		// Create or append to partial file
+		flag := os.O_CREATE | os.O_WRONLY
+		if resumeAtOffset > 0 {
+			flag |= os.O_APPEND
+			fmt.Println("Resuming:", m.RecordingURL)
+		} else {
+			fmt.Println("Downloading:", m.RecordingURL)
+		}
+
+		out, err := os.OpenFile(partialFilename, flag, 0644)
 		if err != nil {
 			return err
 		}
 		defer out.Close()
 
-		resp, err := http.Get(m.RecordingURL)
+		// Create request with Range header if resuming
+		req, err := http.NewRequest("GET", m.RecordingURL, nil);
+		if err != nil {
+			return err
+		}
+		if resumeAtOffset > 0 {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", resumeAtOffset))
+		}
+
+		client := &http.Client{}
+		resp, err := client.Do(req)
 		if err != nil {
 			return err
 		}
 		defer resp.Body.Close()
 
+		// server supports resume?
+		if resumeAtOffset > 0 && resp.StatusCode != http.StatusPartialContent {
+			fmt.Println("Server does not support resume, restarting download")
+			resumeAtOffset = 0
+			out.Close()
+			os.Remove(partialFilename)
+
+			// restart download by opening file truncated
+			out, err = os.OpenFile(partialFilename, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+			if err != nil {
+				return err
+			}
+			defer out.Close()
+		} else if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+			return fmt.Errorf("bad status: %s", resp.Status)
+		}
+
 		pb := &goprogressbar.ProgressBar{
-			Text:  filename,
-			Total: resp.ContentLength,
-			Width: 60,
+			Text:    filename,
+			Total:   resp.ContentLength + resumeAtOffset,
+			Current: resumeAtOffset,
+			Width:   60,
 			PrependTextFunc: func(p *goprogressbar.ProgressBar) string {
 				return fmt.Sprintf("%s / %s",
 					SizeToString(uint64(p.Current)),
@@ -95,6 +141,12 @@ func download(v Conference, e Event, m Recording) error {
 
 		src := io.TeeReader(resp.Body, &WriteProgressBar{ProgressBar: pb})
 		_, err = io.Copy(out, src)
+		if err != nil {
+			return err
+		}
+
+		// Rename partial file to final filename
+		err = os.Rename(partialFilename, filename)
 		if err != nil {
 			return err
 		}
